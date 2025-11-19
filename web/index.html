@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mapeamento de Códigos - AZ-2007</title>
+    <style>
+      body { font-family: Arial, sans-serif; max-width: 900px; margin: 2rem auto; }
+      label { display:block; margin-top: 1rem }
+      input, select { width: 100%; padding: .5rem; }
+      button { margin-top: 1rem; padding: .5rem 1rem }
+      pre { background:#f4f4f4; padding:1rem }
+    </style>
+  </head>
+  <body>
+    <h1>Mapeamento de Códigos</h1>
+    <p>Envie uma planilha Excel para mapear os nomes das unidades para códigos (CNES).</p>
+
+    <div style="display:flex; gap:2rem; align-items:flex-start;">
+      <div style="flex:1">
+        <h3>Planilha A (entrada)</h3>
+        <input type="file" id="file" name="file" accept=".xls,.xlsx" />
+        <div id="left_preview"></div>
+      </div>
+      <div style="flex:1">
+        <h3>Planilha B (referência)</h3>
+        <input type="file" id="reference" name="reference" accept=".csv,.xls,.xlsx" />
+        <div id="right_preview"></div>
+      </div>
+    </div>
+
+    <div style="margin-top:1rem">
+      <label>Threshold (0-100) para correspondência fuzzy</label>
+      <input type="number" id="threshold" name="threshold" value="80" min="0" max="100" />
+      <label>Nome da coluna de nome (opcional)</label>
+      <input type="text" id="nome_col" name="nome_col" placeholder="ex: Nome" />
+      <label>Nome da coluna CNES (opcional)</label>
+      <input type="text" id="cnes_col" name="cnes_col" placeholder="ex: CNES" />
+      <label>Top N candidatos (para preview/relatório)</label>
+      <select id="top_n">
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3" selected>3</option>
+        <option value="5">5</option>
+      </select>
+      <label><input type="checkbox" id="fill_cnes" checked /> Preencher CNES original se vazio</label>
+      <div style="margin-top:0.5rem">
+        <button id="btn_preview">Mostrar preview</button>
+        <button id="btn_map">Gerar saída (mapear)</button>
+      </div>
+    </div>
+
+    <h2>Resultado</h2>
+    <div id="result"></div>
+
+    <script>
+      const leftPreview = document.getElementById('left_preview');
+      const rightPreview = document.getElementById('right_preview');
+      const result = document.getElementById('result');
+      const fileEl = document.getElementById('file');
+      const refEl = document.getElementById('reference');
+
+      function renderTable(container, rows) {
+        if (!rows || rows.length === 0) { container.innerHTML = '<p>(vazio)</p>'; return }
+        const cols = Object.keys(rows[0]);
+        let html = '<table border="1" cellpadding="4" style="border-collapse:collapse;width:100%"><thead><tr>' + cols.map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>';
+        for (const r of rows) {
+          html += '<tr>' + cols.map(c => `<td>${String(r[c] ?? '')}</td>`).join('') + '</tr>';
+        }
+        html += '</tbody></table>';
+        container.innerHTML = html;
+      }
+
+      document.getElementById('btn_preview').addEventListener('click', async () => {
+        result.innerHTML = 'Gerando preview...';
+        if (!fileEl.files.length) { alert('Escolha a planilha A (entrada)'); return }
+        const fd = new FormData();
+        fd.append('file', fileEl.files[0]);
+        if (refEl.files.length) fd.append('reference', refEl.files[0]);
+        fd.append('rows', 10);
+        fd.append('threshold', document.getElementById('threshold').value);
+        fd.append('top_n', document.getElementById('top_n').value);
+        fd.append('fill_cnes', document.getElementById('fill_cnes').checked ? 'true' : 'false');
+        try {
+          const resp = await fetch('/preview', { method: 'POST', body: fd });
+          if (!resp.ok) { const txt = await resp.text(); result.innerHTML = `<pre>Erro: ${txt}</pre>`; return }
+          const data = await resp.json();
+          renderTable(leftPreview, data.left_preview);
+          renderTable(rightPreview, data.right_preview);
+          // show mapped preview table
+          const mapped = data.mapped_preview || [];
+          const mappedDiv = document.getElementById('mapped_preview');
+          if (!mappedDiv) {
+            const md = document.createElement('div'); md.id = 'mapped_preview';
+            md.innerHTML = '<h3>Preview Mapeado</h3>'; document.body.appendChild(md);
+          }
+          document.getElementById('mapped_preview').innerHTML = '<h3>Preview Mapeado</h3>';
+          renderTable(document.getElementById('mapped_preview'), mapped);
+          result.innerHTML = `<pre>Colunas esquerda: ${data.left_columns.join(', ')}\nColunas direita: ${data.right_columns.join(', ')}\nInferidos: ${JSON.stringify(data.inferred)}\nStats: ${JSON.stringify(data.stats)}</pre>`;
+        } catch (err) { result.innerHTML = `<pre>Erro: ${err}</pre>` }
+      });
+
+      document.getElementById('btn_map').addEventListener('click', async () => {
+        result.innerHTML = 'Processando mapeamento...';
+        if (!fileEl.files.length) { alert('Escolha a planilha A (entrada)'); return }
+        const fd = new FormData();
+        fd.append('file', fileEl.files[0]);
+        if (refEl.files.length) fd.append('reference', refEl.files[0]);
+        fd.append('threshold', document.getElementById('threshold').value);
+        const nome = document.getElementById('nome_col').value; if (nome) fd.append('nome_col', nome);
+        const cnes = document.getElementById('cnes_col').value; if (cnes) fd.append('cnes_col', cnes);
+        fd.append('top_n', document.getElementById('top_n').value);
+        fd.append('fill_cnes', document.getElementById('fill_cnes').checked ? 'true' : 'false');
+        try {
+          const resp = await fetch('/map', { method: 'POST', body: fd });
+          if (!resp.ok) { const txt = await resp.text(); result.innerHTML = `<pre>Erro: ${txt}</pre>`; return }
+          const data = await resp.json();
+          let html = '<pre>' + JSON.stringify(data, null, 2) + '</pre>';
+          if (data.download_url) html += `<p><a href="${data.download_url}" target="_blank">Download do arquivo mapeado</a></p>`;
+          result.innerHTML = html;
+        } catch (err) { result.innerHTML = `<pre>Erro: ${err}</pre>` }
+      });
+    </script>
+  </body>
+</html>
